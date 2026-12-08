@@ -1,26 +1,20 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useTaskContext } from "./contexts/TaskContext";
+import { accounts, subjects, workspaces } from "./lib/taskData";
 
-const initialTasks = [
-  { id: 1, title: "Read chapter 6: Neural Networks", subject: "Computer Science", due: "2026-12-10", priority: "High", done: false, kind: "Reading" },
-  { id: 2, title: "Problem set 4 — integration", subject: "Mathematics", due: "2026-12-11", priority: "High", done: false, kind: "Assignment" },
-  { id: 3, title: "Outline research essay", subject: "Psychology", due: "2026-12-13", priority: "Medium", done: false, kind: "Project" },
-  { id: 4, title: "Review lecture notes", subject: "Biology", due: "2026-12-09", priority: "Low", done: true, kind: "Revision" },
-  { id: 5, title: "Prepare lab report", subject: "Chemistry", due: "2026-12-16", priority: "Medium", done: false, kind: "Assignment" },
-  { id: 6, title: "Flashcards: cell structure", subject: "Biology", due: "2026-12-12", priority: "Low", done: false, kind: "Revision" },
-];
+const pagePaths = {
+  Overview: "/",
+  "My tasks": "/my-tasks",
+  "Study planner": "/study-planner",
+  Calendar: "/calendar",
+  "AI assistant": "/ai-assistant",
+  Settings: "/settings",
+};
+const pagesByPath = Object.fromEntries(Object.entries(pagePaths).map(([page, path]) => [path, page]));
 
-const subjects = ["Computer Science", "Mathematics", "Psychology", "Biology", "Chemistry"];
-const accounts = [
-  { id: "jamie", name: "Jamie Parker", email: "jamie@example.com", role: "Student account" },
-  { id: "alex", name: "Alex Morgan", email: "alex@example.com", role: "Student account" },
-  { id: "taylor", name: "Taylor Kim", email: "taylor@example.com", role: "Student account" },
-];
-const workspaces = [
-  { id: "personal", name: "Personal workspace", description: "Your own tasks and plans" },
-  { id: "exam-prep", name: "Exam prep", description: "A separate planning space" },
-];
 const navItems = [
   { id: "Overview", icon: "grid" },
   { id: "My tasks", icon: "check" },
@@ -60,31 +54,6 @@ function formatDate(dateString, options = { month: "short", day: "numeric" }) {
 function getTodayString() {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-function getContextStorageKey(account, workspace) {
-  return `daymark-tasks:${account.id}:${workspace.id}`;
-}
-
-function readContextTasks(account, workspace) {
-  const saved = window.localStorage.getItem(getContextStorageKey(account, workspace));
-  if (saved !== null) {
-    const parsed = JSON.parse(saved);
-    if (!Array.isArray(parsed)) throw new Error("Saved tasks must be a list.");
-    return parsed;
-  }
-
-  if (account.id === "jamie" && workspace.id === "personal") {
-    const legacy = window.localStorage.getItem("daymark-tasks");
-    if (legacy !== null) {
-      const parsed = JSON.parse(legacy);
-      if (!Array.isArray(parsed)) throw new Error("Saved tasks must be a list.");
-      return parsed;
-    }
-    return initialTasks;
-  }
-
-  return [];
 }
 
 function TaskModal({ task, onClose, onSave, onDelete }) {
@@ -158,10 +127,23 @@ function AccountMenu({ accounts, currentAccount, onSelect, onSettings }) {
 }
 
 export default function Home() {
-  const [tasks, setTasks] = useState(initialTasks);
-  const [currentAccount, setCurrentAccount] = useState(accounts[0]);
-  const [currentWorkspace, setCurrentWorkspace] = useState(workspaces[0]);
-  const [activePage, setActivePage] = useState("Overview");
+  const pathname = usePathname();
+  const router = useRouter();
+  const {
+    tasks,
+    tasksLoading,
+    tasksError,
+    clearTasksError,
+    currentAccount,
+    currentWorkspace,
+    switchAccount: selectAccount,
+    switchWorkspace: selectWorkspace,
+    saveTask: saveTaskRequest,
+    deleteTask: deleteTaskRequest,
+    toggleTask: toggleTaskRequest,
+    clearTasks,
+  } = useTaskContext();
+  const activePage = pagesByPath[pathname] || "Overview";
   const [modalTask, setModalTask] = useState(null);
   const [isAdding, setIsAdding] = useState(false);
   const [search, setSearch] = useState("");
@@ -169,34 +151,10 @@ export default function Home() {
   const [monthOffset, setMonthOffset] = useState(0);
   const [assistantPrompt, setAssistantPrompt] = useState("");
   const [assistantReply, setAssistantReply] = useState("");
+  const [assistantError, setAssistantError] = useState("");
+  const [assistantLoading, setAssistantLoading] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [storageLoaded, setStorageLoaded] = useState(false);
   const [openSwitcher, setOpenSwitcher] = useState(null);
-
-  useEffect(() => {
-    try {
-      const savedAccountId = window.localStorage.getItem("daymark-account");
-      const savedWorkspaceId = window.localStorage.getItem("daymark-workspace");
-      const account = accounts.find((item) => item.id === savedAccountId) || accounts[0];
-      const workspace = workspaces.find((item) => item.id === savedWorkspaceId) || workspaces[0];
-      setCurrentAccount(account);
-      setCurrentWorkspace(workspace);
-      setTasks(readContextTasks(account, workspace));
-    } catch (error) {
-      console.error("Could not load the saved account context.", error);
-    } finally {
-      setStorageLoaded(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!storageLoaded) return;
-    try {
-      window.localStorage.setItem(getContextStorageKey(currentAccount, currentWorkspace), JSON.stringify(tasks));
-    } catch (error) {
-      console.error("Could not save tasks.", error);
-    }
-  }, [tasks, storageLoaded, currentAccount, currentWorkspace]);
 
   useEffect(() => {
     function closeSwitcher(event) {
@@ -223,61 +181,60 @@ export default function Home() {
     return matchesSearch && matchesFilter;
   }).sort((a, b) => Number(a.done) - Number(b.done) || a.due.localeCompare(b.due)), [tasks, search, filter]);
 
-  function saveTask(task) {
-    setTasks((current) => current.some((item) => item.id === task.id) ? current.map((item) => item.id === task.id ? task : item) : [task, ...current]);
-    setIsAdding(false);
-    setModalTask(null);
+  async function saveTask(task) {
+    if (await saveTaskRequest(task)) {
+      setIsAdding(false);
+      setModalTask(null);
+    }
   }
-  function deleteTask(id) {
-    setTasks((current) => current.filter((task) => task.id !== id));
-    setModalTask(null);
+  async function deleteTask(id) {
+    if (await deleteTaskRequest(id)) setModalTask(null);
   }
-  function toggleTask(id) {
-    setTasks((current) => current.map((task) => task.id === id ? { ...task, done: !task.done } : task));
-  }
+  const toggleTask = (id) => toggleTaskRequest(id);
   function navigate(page) {
-    setActivePage(page);
+    router.push(pagePaths[page] || "/");
     setMobileNavOpen(false);
     setOpenSwitcher(null);
   }
   function switchAccount(account) {
-    try {
-      setTasks(readContextTasks(account, currentWorkspace));
-      setCurrentAccount(account);
-      window.localStorage.setItem("daymark-account", account.id);
-    } catch (error) {
-      console.error("Could not switch accounts.", error);
-      return;
-    }
+    selectAccount(account);
     setOpenSwitcher(null);
-    setActivePage("Overview");
+    navigate("Overview");
     setMobileNavOpen(false);
     setSearch("");
     setFilter("All tasks");
   }
   function switchWorkspace(workspace) {
-    try {
-      setTasks(readContextTasks(currentAccount, workspace));
-      setCurrentWorkspace(workspace);
-      window.localStorage.setItem("daymark-workspace", workspace.id);
-    } catch (error) {
-      console.error("Could not switch workspaces.", error);
-      return;
-    }
+    selectWorkspace(workspace);
     setOpenSwitcher(null);
-    setActivePage("Overview");
+    navigate("Overview");
     setMobileNavOpen(false);
     setSearch("");
     setFilter("All tasks");
   }
-  function askAssistant(event) {
+  async function askAssistant(event) {
     event.preventDefault();
-    const urgent = pending.filter((task) => task.due <= new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10)).sort((a, b) => a.due.localeCompare(b.due));
-    const first = urgent[0] || pending[0];
     if (!assistantPrompt.trim()) {
-      setAssistantReply(first ? `You have ${pending.length} open ${pending.length === 1 ? "task" : "tasks"}. Start with “${first.title}”${first.due ? `, due ${formatDate(first.due)}` : ""}. Try a focused 25-minute session, then take a 5-minute break.` : "You’ve cleared your task list — enjoy the breathing room, or add something you’d like to work on next." );
-    } else {
-      setAssistantReply(first ? `Based on your ${pending.length} open tasks, I’d start with “${first.title}” (${first.subject}). Break it into one small step, work for 25 minutes, then take a short break. Your question: “${assistantPrompt.trim()}” — try tying it to a specific topic for a more focused study plan.` : `You’re all caught up. Add a task or topic and I can help you make a study plan for it.`);
+      setAssistantError("Type a question or choose one of the suggestions.");
+      return;
+    }
+    setAssistantLoading(true);
+    setAssistantError("");
+    try {
+      const response = await fetch("/api/assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: assistantPrompt, tasks: pending }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "The study assistant could not respond.");
+      setAssistantReply(result.reply);
+      setAssistantPrompt("");
+    } catch (error) {
+      setAssistantError(error.message);
+      console.error("Could not get study guidance.", error);
+    } finally {
+      setAssistantLoading(false);
     }
   }
 
@@ -331,6 +288,8 @@ export default function Home() {
         </header>
 
         <div className="page-content">
+          {tasksLoading && <div className="mb-3 rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm text-stone-600" role="status">Loading your tasks…</div>}
+          {tasksError && <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert"><span>{tasksError}</span><button className="text-link" onClick={clearTasksError}>Dismiss</button></div>}
           {activePage === "Overview" && <section className="dashboard-page">
             <div className="welcome-row"><div><div className="eyebrow welcome-eyebrow">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }).toUpperCase()} <span className="eyebrow-line" /></div><h1>A fresh week, <span>{currentAccount.name.split(" ")[0]}.</span></h1><p className="page-intro">Make space for what matters. You’ve got this.</p></div><button className="button button-primary add-task-button" onClick={() => setIsAdding(true)}><Icon name="plus" size={17} /> Add a task</button></div>
             <div className="stat-grid">
@@ -367,9 +326,30 @@ export default function Home() {
 
           {activePage === "Calendar" && <section className="subpage"><div className="subpage-title-row"><div><span className="eyebrow">THE BIG PICTURE</span><h1>Your calendar</h1><p className="page-intro">See what’s coming up, then take it one day at a time.</p></div><button className="button button-primary" onClick={() => setIsAdding(true)}><Icon name="plus" size={17} /> Add a task</button></div><div className="panel full-panel calendar-panel"><div className="calendar-heading"><div><span className="eyebrow">MONTH VIEW</span><h2>{monthDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}</h2></div><div className="calendar-nav"><button className="icon-button calendar-prev" aria-label="Previous month" onClick={() => setMonthOffset((value) => value - 1)}><Icon name="chevron" size={17} /></button><button className="button button-quiet today-button" onClick={() => setMonthOffset(0)}>Today</button><button className="icon-button" aria-label="Next month" onClick={() => setMonthOffset((value) => value + 1)}><Icon name="chevron" size={17} /></button></div></div><div className="calendar-grid">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <div className="calendar-weekday" key={day}>{day}</div>)}{monthCells.map((day, index) => { const dayTasks = day && selectedMonthTasks.filter((task) => Number(task.due.slice(-2)) === day); const isToday = day && monthDate.getMonth() === todayDate.getMonth() && monthDate.getFullYear() === todayDate.getFullYear() && day === todayDate.getDate(); return <div key={index} className={`calendar-cell ${!day ? "calendar-blank" : ""} ${isToday ? "calendar-today" : ""}`}><span className="calendar-day-number">{day && <>{day}</>}</span>{dayTasks?.slice(0, 2).map((task) => <button key={task.id} className={`calendar-event subject-bg-${subjects.indexOf(task.subject) % 5} ${task.done ? "event-done" : ""}`} onClick={() => setModalTask(task)}>{task.title}</button>)}{dayTasks?.length > 2 && <span className="more-events">+{dayTasks.length - 2} more</span>}</div>; })}</div><div className="calendar-legend">{subjects.slice(0, 5).map((subject, index) => <span key={subject}><i className={`subject-dot subject-${index}`} />{subject}</span>)}</div></div></section>}
 
-          {activePage === "AI assistant" && <section className="subpage assistant-page"><div className="subpage-title-row"><div><span className="eyebrow">A STUDY BUDDY, IN YOUR CORNER</span><h1>Study assistant</h1><p className="page-intro">Thoughtful nudges to help you find your next step.</p></div><span className="assistant-online"><i /> HERE WHEN YOU NEED</span></div><div className="assistant-layout"><div className="panel chat-panel"><div className="chat-heading"><div className="assistant-avatar"><Icon name="spark" size={20} /></div><div><strong>Your study sidekick</strong><span>Here to help you find your flow</span></div><span className="online-dot" /></div><div className="chat-body"><div className="chat-date">A FRESH START</div><div className="chat-message assistant-message"><div className="message-avatar"><Icon name="spark" size={14} /></div><div><p>Hey {currentAccount.name.split(" ")[0]}! I’ve got your back. I can help you figure out what to study next or make a plan that feels manageable.</p><span>Just now</span></div></div>{assistantReply && <div className="chat-message assistant-message"><div className="message-avatar"><Icon name="spark" size={14} /></div><div><p>{assistantReply}</p><span>Just now</span></div></div>}<div className="suggestion-label">A FEW IDEAS TO GET STARTED</div><div className="suggestion-chips"><button onClick={() => setAssistantPrompt("What should I focus on first?")}>What should I focus on first?</button><button onClick={() => setAssistantPrompt("Help me make a study plan")}>Help me make a study plan</button><button onClick={() => setAssistantPrompt("How can I beat procrastination?")}>Help me beat procrastination</button></div></div><form className="chat-input-area" onSubmit={askAssistant}><input value={assistantPrompt} onChange={(e) => setAssistantPrompt(e.target.value)} placeholder="Ask for a study tip or a little guidance..." /><button className="send-button" type="submit" aria-label="Send message"><Icon name="send" size={17} /></button><span className="chat-disclaimer">Your assistant uses your task list to offer practical study prompts.</span></form></div><aside className="assistant-sidebar"><div className="panel workload-card"><span className="eyebrow">YOUR WORKLOAD</span><h3>You’re doing just fine.</h3><p>Progress isn’t always a straight line. Here’s what’s on your plate right now.</p><div className="workload-stat"><span>Open tasks</span><strong>{pending.length}</strong></div><div className="workload-stat"><span>Completed</span><strong>{completed}</strong></div><div className="workload-stat"><span>Next deadline</span><strong>{dueSoon[0] ? formatDate(dueSoon[0].due) : "All clear"}</strong></div></div><div className="kindness-card"><span>✳</span><p>“You don’t have to see the whole staircase, just take the first step.”</p><small>ONE STEP AT A TIME</small></div></aside></div></section>}
+          {activePage === "AI assistant" && <section className="subpage assistant-page">
+            <div className="subpage-title-row"><div><span className="eyebrow">A STUDY BUDDY, IN YOUR CORNER</span><h1>Study assistant</h1><p className="page-intro">Thoughtful nudges to help you find your next step.</p></div><span className="assistant-online"><i /> HERE WHEN YOU NEED</span></div>
+            <div className="assistant-layout">
+              <div className="panel chat-panel">
+                <div className="chat-heading"><div className="assistant-avatar"><Icon name="spark" size={20} /></div><div><strong>Your study sidekick</strong><span>Here to help you find your flow</span></div><span className="online-dot" /></div>
+                <div className="chat-body">
+                  <div className="chat-date">A FRESH START</div>
+                  <div className="chat-message assistant-message"><div className="message-avatar"><Icon name="spark" size={14} /></div><div><p>Hey {currentAccount.name.split(" ")[0]}! I’ve got your back. I can help you figure out what to study next or make a plan that feels manageable.</p><span>Just now</span></div></div>
+                  {assistantReply && <div className="chat-message assistant-message"><div className="message-avatar"><Icon name="spark" size={14} /></div><div><p>{assistantReply}</p><span>Just now</span></div></div>}
+                  {assistantError && <p className="field-error" role="alert">{assistantError}</p>}
+                  <div className="suggestion-label">A FEW IDEAS TO GET STARTED</div>
+                  <div className="suggestion-chips"><button type="button" onClick={() => setAssistantPrompt("What should I focus on first?")}>What should I focus on first?</button><button type="button" onClick={() => setAssistantPrompt("Help me make a study plan")}>Help me make a study plan</button><button type="button" onClick={() => setAssistantPrompt("How can I beat procrastination?")}>Help me beat procrastination</button></div>
+                </div>
+                <form className="chat-input-area" onSubmit={askAssistant}>
+                  <input value={assistantPrompt} onChange={(e) => setAssistantPrompt(e.target.value)} placeholder="Ask for a study tip or a little guidance..." maxLength={1200} />
+                  <button className="send-button" type="submit" aria-label="Send message" disabled={assistantLoading}><Icon name="send" size={17} /></button>
+                  <span className="chat-disclaimer">{assistantLoading ? "Making a study plan…" : "Your question and selected task details go to Google Gemini; free-tier prompts may be used to improve Google products."}</span>
+                </form>
+              </div>
+              <aside className="assistant-sidebar"><div className="panel workload-card"><span className="eyebrow">YOUR WORKLOAD</span><h3>You’re doing just fine.</h3><p>Progress isn’t always a straight line. Here’s what’s on your plate right now.</p><div className="workload-stat"><span>Open tasks</span><strong>{pending.length}</strong></div><div className="workload-stat"><span>Completed</span><strong>{completed}</strong></div><div className="workload-stat"><span>Next deadline</span><strong>{dueSoon[0] ? formatDate(dueSoon[0].due) : "All clear"}</strong></div></div><div className="kindness-card"><span>✳</span><p>“You don’t have to see the whole staircase, just take the first step.”</p><small>ONE STEP AT A TIME</small></div></aside>
+            </div>
+          </section>}
 
-          {activePage === "Settings" && <section className="subpage"><div className="subpage-title-row"><div><span className="eyebrow">MAKE YOURSELF AT HOME</span><h1>Settings</h1><p className="page-intro">A few details about your Daymark space.</p></div></div><div className="panel settings-panel"><div className="settings-profile"><div className={`avatar settings-avatar account-avatar-${currentAccount.id}`}>{currentAccount.name.split(" ").map((part) => part[0]).join("")}</div><div><h2>{currentAccount.name}</h2><p>{currentAccount.role} · {currentWorkspace.id === "personal" ? `${currentAccount.name.split(" ")[0]}’s space` : currentWorkspace.name}</p></div></div><div className="settings-divider" /><div className="settings-row"><div><strong>Your data stays yours</strong><p>Your tasks are saved in this browser on this device.</p></div><span className="local-badge"><i /> SAVED LOCALLY</span></div><div className="settings-divider" /><div className="settings-row"><div><strong>Clear all tasks</strong><p>Remove your tasks from this browser. This can’t be undone.</p></div><button className="delete-button" onClick={() => { if (window.confirm("Delete all tasks? This cannot be undone.")) setTasks([]); }}>Clear tasks</button></div></div></section>}
+          {activePage === "Settings" && <section className="subpage"><div className="subpage-title-row"><div><span className="eyebrow">MAKE YOURSELF AT HOME</span><h1>Settings</h1><p className="page-intro">A few details about your Daymark space.</p></div></div><div className="panel settings-panel"><div className="settings-profile"><div className={`avatar settings-avatar account-avatar-${currentAccount.id}`}>{currentAccount.name.split(" ").map((part) => part[0]).join("")}</div><div><h2>{currentAccount.name}</h2><p>{currentAccount.role} · {currentWorkspace.id === "personal" ? `${currentAccount.name.split(" ")[0]}’s space` : currentWorkspace.name}</p></div></div><div className="settings-divider" /><div className="settings-row"><div><strong>Your data stays yours</strong><p>Task data is stored by this local demo’s REST API.</p></div><span className="local-badge"><i /> SAVED LOCALLY</span></div><div className="settings-divider" /><div className="settings-row"><div><strong>Clear all tasks</strong><p>Remove your tasks from this local demo. This can’t be undone.</p></div><button className="delete-button" onClick={async () => { if (window.confirm("Delete all tasks? This cannot be undone.")) await clearTasks(); }}>Clear tasks</button></div></div></section>}
         </div>
       </main>
       {(isAdding || modalTask) && <TaskModal key={modalTask?.id || "new"} task={modalTask} onClose={() => { setIsAdding(false); setModalTask(null); }} onSave={saveTask} onDelete={deleteTask} />}
